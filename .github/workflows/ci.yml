@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run protocol conformance tests (assertions enabled)
+        run: node --throw-deprecation test.js
+
+      - name: Run seeded fuzz & ReDoS dynamic analysis tests
+        run: node --throw-deprecation test-fuzz.js
+
+      - name: Run ESLint strict quality and security checks (zero warnings)
+        run: |
+          npm install --no-save --no-package-lock eslint@9 @eslint/js@9 eslint-plugin-security@3
+          npx eslint --max-warnings=0 index.js test.js test-fuzz.js

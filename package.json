@@ -9,7 +9,8 @@
     "ztds-mcp": "index.js"
   },
   "scripts": {
-    "test": "node test.js"
+    "test": "node test.js",
+    "fuzz": "node --throw-deprecation test-fuzz.js"
   },
   "keywords": [
     "mcp",

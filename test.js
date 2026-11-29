@@ -14,10 +14,8 @@ import {
   handleMessage, 
   sanitizeText, 
   restoreText, 
-  auditText, 
   auditFileDetailed,
   collectFilesToAudit,
-  resetSessionStore, 
   runSelfTest,
   getClientPaths,
   configureTarget,
@@ -237,7 +235,7 @@ async function runTests() {
 
   // 12. Second-Order Token Injection Resistance (Atomic Single-Pass Unmasking)
   console.log('--> Test 12: Second-Order Token Injection Resistance');
-  const store = (await import('./index.js')).resetSessionStore('sess-inject');
+  (await import('./index.js')).resetSessionStore('sess-inject');
   // Adversarial cleartext containing another token
   const injectText = 'Target: secret_with_[EMAIL_TOKEN_1] and real: admin@secure.net';
   const injectRes = sanitizeText(injectText, 'sess-inject');

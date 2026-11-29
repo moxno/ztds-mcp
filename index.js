@@ -35,15 +35,18 @@ const MAX_TOKENS_PER_SESSION = 5000;
 const PATTERNS = {
   API_SECRET: /\b(?:sk-(?:ant-|proj-)?[a-zA-Z0-9_-]{20,64}|ghp_[a-zA-Z0-9]{36}|AIza[0-9A-Za-z-_]{35}|eyJ[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,})\b/g,
   EMAIL: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}\b/g,
+  // eslint-disable-next-line security/detect-unsafe-regex -- fixed-digit card groupings verified against ReDoS in test-fuzz.js
   CREDIT_CARD: /(?<!\d)(?:4\d{3}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}|5[1-5]\d{2}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}|3[47]\d{2}[-\s]?\d{6}[-\s]?\d{5}|6(?:011|5\d{2})[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4})(?!\d)/g,
   IBAN: /\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,26}\b/g,
   SSN: /\b\d{3}-\d{2}-\d{4}\b/g,
+  // eslint-disable-next-line security/detect-unsafe-regex -- bounded 3-octet IPv4 quantifier verified against ReDoS in test-fuzz.js
   IPV4: /\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b/g,
+  // eslint-disable-next-line security/detect-unsafe-regex -- anchored bounded phone segments verified against ReDoS in test-fuzz.js
   PHONE: /(?<!\w)(?:\+\d{1,3}[-.\s]?)?(?:\(\d{2,4}\)[-.\s]?|\d{2,4}[-.\s])\d{2,4}[-.\s]?\d{3,4}(?: *(?:ext|x|ext\.) *\d{1,5})?(?!\w)/g
 };
 
 // Volatile in-memory token storage (Theorem 2 Ephemeral RAM Isolation)
-// Format: sessionId -> { tokenToCleartext: Map, cleartextToToken: Map, counters: Object, lastAccessed: number }
+// Format: sessionId -> { tokenToCleartext: Map, cleartextToToken: Map, counters: Map, lastAccessed: number }
 const sessionStores = new Map();
 
 function getSessionStore(sessionId = 'default') {
@@ -71,7 +74,7 @@ function getSessionStore(sessionId = 'default') {
   const newStore = {
     tokenToCleartext: new Map(),
     cleartextToToken: new Map(),
-    counters: {},
+    counters: new Map(),
     lastAccessed: Date.now()
   };
   sessionStores.set(sessionId, newStore);
@@ -87,7 +90,7 @@ function resetSessionStore(sessionId) {
       sessionStores.delete(sessionId);
     }
   } else {
-    for (const [_, store] of sessionStores) {
+    for (const store of sessionStores.values()) {
       store.tokenToCleartext.clear();
       store.cleartextToToken.clear();
     }
@@ -111,9 +114,8 @@ function sanitizeText(text, sessionId = 'default') {
   const detectedCategories = new Set();
 
   for (const [category, regex] of Object.entries(PATTERNS)) {
-    // Clone regex with global flag
-    const re = new RegExp(regex.source, regex.flags);
-    sanitized = sanitized.replace(re, (match) => {
+    regex.lastIndex = 0;
+    sanitized = sanitized.replace(regex, (match) => {
       detectedCategories.add(category);
       if (store.cleartextToToken.has(match)) {
         return store.cleartextToToken.get(match);
@@ -121,13 +123,14 @@ function sanitizeText(text, sessionId = 'default') {
       if (store.cleartextToToken.size >= MAX_TOKENS_PER_SESSION) {
         return match; // Prevent memory exhaustion
       }
-      store.counters[category] = (store.counters[category] || 0) + 1;
-      let token = `[${category}_TOKEN_${store.counters[category]}]`;
+      let counter = (store.counters.get(category) || 0) + 1;
+      let token = `[${category}_TOKEN_${counter}]`;
       // Prevent token collision if input text already contains this literal token
       while (text.includes(token)) {
-        store.counters[category]++;
-        token = `[${category}_TOKEN_${store.counters[category]}]`;
+        counter++;
+        token = `[${category}_TOKEN_${counter}]`;
       }
+      store.counters.set(category, counter);
       store.cleartextToToken.set(match, token);
       store.tokenToCleartext.set(token, match);
       totalMasked++;
@@ -180,6 +183,7 @@ function restoreText(text, sessionId = 'default') {
   // Build atomic single-pass replacement pattern
   const escapedTokens = Array.from(store.tokenToCleartext.keys())
     .map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  // eslint-disable-next-line security/detect-non-literal-regexp -- built strictly from escaped internal session surrogate keys
   const tokenRegex = new RegExp(escapedTokens.join('|'), 'g');
 
   let totalRestored = 0;
@@ -203,15 +207,15 @@ function restoreText(text, sessionId = 'default') {
  */
 function auditText(text) {
   const ephemeralSession = `__audit_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-  const store = getSessionStore(ephemeralSession);
-  const findings = {};
+  getSessionStore(ephemeralSession);
+  const findings = new Map();
   let total = 0;
 
   let current = text;
   for (const [category, regex] of Object.entries(PATTERNS)) {
-    const re = new RegExp(regex.source, regex.flags);
-    current = current.replace(re, (match) => {
-      findings[category] = (findings[category] || 0) + 1;
+    regex.lastIndex = 0;
+    current = current.replace(regex, (_match) => {
+      findings.set(category, (findings.get(category) || 0) + 1);
       total++;
       return `[${category}_AUDIT_TOKEN]`;
     });
@@ -226,7 +230,7 @@ function auditText(text) {
   return {
     riskLevel,
     totalEntitiesFound: total,
-    breakdown: findings,
+    breakdown: Object.fromEntries(findings),
     contentHash: `sha256:${textHash}`,
     rfcCompliance: {
       invariant1_zeroEgress: true,
@@ -868,7 +872,7 @@ function startStdioServer() {
       if (response) {
         process.stdout.write(JSON.stringify(response) + '\n');
       }
-    } catch (err) {
+    } catch (_err) {
       process.stdout.write(
         JSON.stringify({
           jsonrpc: '2.0',
@@ -929,7 +933,7 @@ function configureTarget(name, targetPath) {
       try {
         const raw = fs.readFileSync(targetPath, 'utf8');
         config = JSON.parse(raw);
-      } catch (e) {
+      } catch (_e) {
         fs.copyFileSync(targetPath, `${targetPath}.bak.${Date.now()}`);
         config = {};
       }
@@ -1176,7 +1180,7 @@ function runStatus() {
         console.log(`[-] ${name}: Config file exists, but ZTDS MCP is missing`);
         console.log(`    -> Run 'npx ztds-mcp init' to configure.`);
       }
-    } catch (e) {
+    } catch (_e) {
       console.log(`[!] ${name}: Malformed JSON in config`);
       console.log(`    -> ${targetPath}`);
     }
@@ -1215,17 +1219,16 @@ function auditFileDetailed(filePath) {
     const raw = fs.readFileSync(filePath, 'utf8');
     const lines = raw.split(/\r?\n/);
     const lineFindings = [];
-    const categoryTotals = {};
+    const categoryTotals = new Map();
     let totalFindings = 0;
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
+    for (const [i, line] of lines.entries()) {
       for (const [category, regex] of Object.entries(PATTERNS)) {
-        const re = new RegExp(regex.source, regex.flags);
+        regex.lastIndex = 0;
         let match;
-        while ((match = re.exec(line)) !== null) {
+        while ((match = regex.exec(line)) !== null) {
           totalFindings++;
-          categoryTotals[category] = (categoryTotals[category] || 0) + 1;
+          categoryTotals.set(category, (categoryTotals.get(category) || 0) + 1);
           
           const matchedVal = match[0];
           const maskedPreview = matchedVal.length > 8 
@@ -1246,7 +1249,7 @@ function auditFileDetailed(filePath) {
     return {
       filePath,
       totalFindings,
-      categoryTotals,
+      categoryTotals: Object.fromEntries(categoryTotals),
       lineFindings,
       fileHash: `sha256:${fileHash}`,
       error: null
@@ -1320,7 +1323,7 @@ function runCliAudit(args = []) {
   const filesToScan = stat.isFile() ? [targetPath] : collectFilesToAudit(targetPath);
 
   let grandTotalFindings = 0;
-  const grandCategoryTotals = {};
+  const grandCategoryTotals = new Map();
   const auditedFiles = [];
 
   for (const file of filesToScan) {
@@ -1328,10 +1331,11 @@ function runCliAudit(args = []) {
     auditedFiles.push(res);
     grandTotalFindings += res.totalFindings;
     for (const [cat, cnt] of Object.entries(res.categoryTotals)) {
-      grandCategoryTotals[cat] = (grandCategoryTotals[cat] || 0) + cnt;
+      grandCategoryTotals.set(cat, (grandCategoryTotals.get(cat) || 0) + cnt);
     }
   }
 
+  const grandCategoryBreakdown = Object.fromEntries(grandCategoryTotals);
   const combinedContent = auditedFiles.map(f => f.fileHash || '').join(':');
   const receiptHash = crypto.createHash('sha256').update(combinedContent || Date.now().toString()).digest('hex').substring(0, 16).toUpperCase();
   const receiptId = `ZTDS-RECEIPT-${receiptHash}`;
@@ -1344,7 +1348,7 @@ function runCliAudit(args = []) {
       targetPath,
       filesScanned: auditedFiles.length,
       totalFindings: grandTotalFindings,
-      categoryBreakdown: grandCategoryTotals,
+      categoryBreakdown: grandCategoryBreakdown,
       receiptId,
       status: grandTotalFindings === 0 ? 'CONFORMANT' : 'VIOLATION_DETECTED',
       files: auditedFiles.filter(f => f.totalFindings > 0 || f.error)
@@ -1384,7 +1388,7 @@ function runCliAudit(args = []) {
     console.log('AUDIT SUMMARY:');
     console.log(`Status:              INVARIANT 1 VIOLATION DETECTED`);
     console.log(`Total Findings:      ${grandTotalFindings}`);
-    console.log(`Exposed Categories:  ${Object.entries(grandCategoryTotals).map(([k, v]) => `${k} (${v})`).join(', ')}`);
+    console.log(`Exposed Categories:  ${Object.entries(grandCategoryBreakdown).map(([k, v]) => `${k} (${v})`).join(', ')}`);
     console.log(`Cryptographic Hash:  ${receiptId}`);
     console.log('');
     console.log('RECOMMENDED REMEDIATION:');

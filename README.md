@@ -2,6 +2,7 @@
 ### Local Security Firewall for AI Agents & IDEs (Cursor, Claude Code, Windsurf)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17285/badge)](https://www.bestpractices.dev/projects/17285)
 [![NPM Downloads](https://img.shields.io/npm/dm/ztds-mcp.svg?color=6366f1&label=NPM%20Downloads)](https://www.npmjs.com/package/ztds-mcp)
 [![Docker Hub](https://img.shields.io/docker/v/brandmeweb/ztds-mcp?color=2496ED&label=Docker%20Hub&logo=docker&logoColor=white)](https://hub.docker.com/r/brandmeweb/ztds-mcp)
 [![GitHub Stars](https://img.shields.io/github/stars/moxno/ztds-mcp.svg?style=social&label=Star)](https://github.com/moxno/ztds-mcp)
